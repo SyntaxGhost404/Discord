@@ -1,0 +1,12 @@
+{
+  "name": "qol-loader",
+  "private": true,
+  "type": "module",
+  "description": "Personal QoL plugin loader injected into Discord Android's RN runtime",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

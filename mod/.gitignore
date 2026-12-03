@@ -1,0 +1,21 @@
+# toolchains & deps (fetched outside the repo)
+**/node_modules/
+
+# build artifacts
+*.hbc
+*.dex
+loader/dist/
+patcher/build/
+patcher/out/
+
+# signing material — never commit
+*.jks
+*.keystore
+*.p12
+key.properties
+
+# patched outputs
+*.apk
+*.apks
+*.apkm
+!/ *.apks
