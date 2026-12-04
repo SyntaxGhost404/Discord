@@ -1,11 +1,11 @@
-// Build #8: inject a real "Plugins" row into the virtualized settings list.
+// Build #9: inject a working "Plugins" row into the virtualized settings list.
 //
 // Each list item is { type:'section_header'|'section_row', setting, settingData, start, end }.
-// We clone a real section_row, override settingData.useTitle -> "Plugins", mark it, insert
-// it before the last section, and wrap renderItem so our row's tap opens our UI instead of
-// navigating to a Discord route.
-import { definePlugin } from "../pluginManager.js";
-import { getUserPlugins } from "../pluginManager.js";
+// We clone a real section_row (preferring Advanced, for a neutral gear icon), override
+// settingData.useTitle -> "Plugins", insert it before the last section, and wrap renderItem
+// so our row's tap runs our code. The row's real tap handler is nested, so we recursively
+// replace every onPress in the rendered row.
+import { definePlugin, getUserPlugins } from "../pluginManager.js";
 import { find } from "../runtime/metro.js";
 import { after } from "../runtime/patcher.js";
 
@@ -29,6 +29,19 @@ function findDataEl(el, depth) {
   if (Array.isArray(p.data) && p.data.length > 10) return el;
   if (p.children) return findDataEl(p.children, depth + 1);
   return null;
+}
+
+// recursively replace every onPress in a rendered element tree
+function overridePress(el, handler, React) {
+  if (Array.isArray(el)) return el.map((e) => overridePress(e, handler, React));
+  if (!el || typeof el !== "object" || !el.props) return el;
+  const p = el.props;
+  const hasChildren = "children" in p;
+  const newChildren = hasChildren ? overridePress(p.children, handler, React) : undefined;
+  const hasPress = typeof p.onPress === "function";
+  if (!hasPress && newChildren === p.children) return el;
+  const over = hasPress ? { onPress: handler } : {};
+  return hasChildren ? React.cloneElement(el, over, newChildren) : React.cloneElement(el, over);
 }
 
 function openPlugins() {
@@ -65,9 +78,10 @@ export default definePlugin({
               const el = findDataEl(tree, 0);
               if (!el || !Array.isArray(el.props.data)) return tree;
               const data = el.props.data;
-              if (data.some((d) => d && d.__qol)) return tree; // already injected this render
-              const template = data.find((d) => d && d.type === "section_row" && d.settingData);
-              if (!template) return tree;
+              if (data.some((d) => d && d.__qol)) return tree;
+              const rows = data.filter((d) => d && d.type === "section_row" && d.settingData);
+              if (!rows.length) return tree;
+              const template = rows.find((d) => /ADVANCED/i.test(d.setting || "")) || rows[rows.length - 1];
 
               const ourItem = {
                 ...template,
@@ -78,7 +92,6 @@ export default definePlugin({
                 __qol: true,
               };
 
-              // insert as its own group right before the last section header
               let at = data.length;
               for (let i = data.length - 1; i >= 0; i--) {
                 if (data[i] && data[i].type === "section_header") { at = i; break; }
@@ -89,7 +102,7 @@ export default definePlugin({
               const newRender = (info) => {
                 const out = origRender(info);
                 if (info && info.item && info.item.__qol) {
-                  try { return React.cloneElement(out, { onPress: openPlugins }); } catch { return out; }
+                  try { return overridePress(out, openPlugins, React); } catch { return out; }
                 }
                 return out;
               };
