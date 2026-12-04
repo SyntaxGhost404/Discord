@@ -7,6 +7,8 @@
 loader/dist/
 patcher/build/
 patcher/out/
+patcher/.cache/
+patcher/.keystore/
 
 # signing material — never commit
 *.jks
