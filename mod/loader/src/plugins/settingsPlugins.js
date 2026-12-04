@@ -1,131 +1,67 @@
-// The "Plugins" entry in Discord's Settings tab + the screen it opens.
+// Build #5: confirm we can intercept the settings overview render, and dump its
+// React element tree so we know exactly where to inject the "Plugins" row.
 //
-// Discord assembles its settings screen from per-setting "def" modules under
-// modules/user_settings/defs/native/*Setting.tsx. Each def looks roughly like:
-//     { screenName, useTrailing?, usePredicate?, renderScreen }
-// (confirmed against PhoenixSetting / ReactCompilerSetting). We add one def for a
-// native-looking "Plugins" row whose screen lists installed plugins with switches.
-//
-// VERIFY ON-DEVICE (two integration points, marked [V1]/[V2] below):
-//   [V1] which module exposes the settings list/registry, and how a def is added
-//   [V2] the design-system components for a settings row/section (we fall back to
-//        plain react-native View/Text/Switch if Discord's components aren't found)
-import { definePlugin, getUserPlugins, isEnabled, setEnabled } from "../pluginManager.js";
-import { find, findByProps } from "../runtime/metro.js";
+// Why render-patching: Discord's settings rows are built inside SettingsOverviewScreen
+// and the per-setting "def" field names are minified (build-specific), so we can't
+// register a native def by name. Cloning/inserting into the rendered tree is the robust
+// route. First we just need to prove the hook fires and learn the tree shape.
+import { definePlugin } from "../pluginManager.js";
+import { find } from "../runtime/metro.js";
 import { after } from "../runtime/patcher.js";
-import { createLogger } from "../runtime/logger.js";
 
-const log = createLogger("settings");
-const SCREEN = "Plugins";
-
-function getReact() {
-  return find((m) => m && typeof m.createElement === "function" && m.Component);
-}
-function getRN() {
-  return findByProps("View", "Text", "ScrollView");
+function typeName(t) {
+  if (!t) return "null";
+  if (typeof t === "string") return t;
+  return t.displayName || t.name || "Anon";
 }
 
-// The screen body: a scrollable list of plugin rows, each with a Switch.
-function makeRenderScreen(React, RN) {
-  return function PluginsScreen() {
-    const [, force] = React.useState(0);
-    const rows = getUserPlugins().map((p) =>
-      React.createElement(
-        RN.View,
-        { key: p.id, style: { flexDirection: "row", alignItems: "center", padding: 16 } },
-        React.createElement(
-          RN.View,
-          { style: { flex: 1 } },
-          React.createElement(RN.Text, { style: { fontSize: 16, fontWeight: "600" } }, p.name || p.id),
-          p.description
-            ? React.createElement(RN.Text, { style: { opacity: 0.7, marginTop: 2 } }, p.description)
-            : null
-        ),
-        React.createElement(RN.Switch, {
-          value: isEnabled(p.id),
-          onValueChange: async (v) => {
-            await setEnabled(p.id, v);
-            force((n) => n + 1);
-          },
-        })
-      )
-    );
-    if (rows.length === 0) {
-      rows.push(
-        React.createElement(
-          RN.Text,
-          { key: "__empty", style: { padding: 16, opacity: 0.7 } },
-          "No plugins installed yet."
-        )
-      );
-    }
-    return React.createElement(RN.ScrollView, { style: { flex: 1 } }, rows);
-  };
-}
-
-// Build the Discord-style setting def for the Plugins row.
-function buildDef(React, RN) {
-  return {
-    screenName: SCREEN,
-    title: "Plugins",
-    // usePredicate controls whether the row shows; always true for us.
-    usePredicate: () => true,
-    // useTrailing can render the ">" chevron / a count; keep default by omitting.
-    renderScreen: makeRenderScreen(React, RN),
-  };
+function walk(el, depth, out) {
+  if (out.length > 44 || depth > 9) return;
+  if (Array.isArray(el)) {
+    for (const e of el) walk(e, depth, out);
+    return;
+  }
+  if (!el || typeof el !== "object") return;
+  const p = el.props || {};
+  const label = p.label || p.title || p.text || p.header || p.children && typeof p.children === "string" && p.children || "";
+  out.push("  ".repeat(Math.min(depth, 9)) + typeName(el.type) + (label ? " '" + String(label).slice(0, 22) + "'" : ""));
+  if (p.children && typeof p.children !== "string") walk(p.children, depth + 1, out);
 }
 
 export default definePlugin({
   id: "core.settings-plugins",
-  name: "Plugins settings entry",
+  name: "Plugins entry",
   core: true,
   start() {
-    const React = getReact();
-    const RN = getRN();
-    if (!React || !RN || !RN.Switch) {
-      log.error("[V2] React / react-native (incl. Switch) not found; cannot build screen");
-      return;
-    }
-
-    const def = buildDef(React, RN);
-
-    // [V1] Find the settings registry and add our def. The exact shape is unknown
-    // offline, so we try a few shapes and patch the list accessor. Confirm against a
-    // live bundle and keep only the branch that matches.
-    const registry =
-      find((m) => m && (m.UserSettingsSections || m.getUserSettingsSections)) ||
-      findByProps("useSettingDefinitions") ||
-      findByProps("getSettingDefinitions");
-
-    if (!registry) {
-      log.error("[V1] settings registry not found; Plugins row not added (verify filter on-device)");
-      return;
-    }
-
-    // Shape A: a function that returns the list of defs -> append ours after it runs.
-    for (const key of ["getUserSettingsSections", "getSettingDefinitions", "useSettingDefinitions"]) {
-      if (typeof registry[key] === "function") {
-        after(registry, key, (_args, ret) => {
-          try {
-            if (Array.isArray(ret)) return [...ret, def];
-            if (ret && Array.isArray(ret.items)) return { ...ret, items: [...ret.items, def] };
-          } catch (e) {
-            log.error("appending def failed", e);
-          }
-          return ret;
-        });
-        log.log(`Plugins entry wired via ${key}()`);
-        return;
+    const ov = find((m) => {
+      try {
+        return m && m.default && m.default.name === "SettingsOverviewScreen";
+      } catch {
+        return false;
       }
-    }
+    });
+    globalThis.__QOL.ov = !!ov;
+    if (!ov) return;
 
-    // Shape B: a static array/object -> push directly.
-    if (Array.isArray(registry.UserSettingsSections)) {
-      registry.UserSettingsSections.push(def);
-      log.log("Plugins entry pushed into UserSettingsSections");
-      return;
-    }
-
-    log.error("[V1] settings registry shape not recognized; adjust on-device");
+    let reported = false;
+    after(ov, "default", (args, ret) => {
+      if (!reported) {
+        reported = true;
+        try {
+          const out = [];
+          walk(ret, 0, out);
+          const setTimeout = globalThis.setTimeout || ((f) => f());
+          setTimeout(() => {
+            try {
+              globalThis.alert("QoL tree:\n" + out.join("\n"));
+            } catch {}
+          }, 400);
+        } catch (e) {
+          try { globalThis.alert("QoL walk err: " + ((e && e.message) || e)); } catch {}
+        }
+      }
+      return ret;
+    });
+    globalThis.__QOL.patched = true;
   },
 });
