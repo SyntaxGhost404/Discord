@@ -50,16 +50,19 @@ export default definePlugin({
     const Touchable = RN.Pressable || RN.TouchableOpacity;
 
     function PluginRow(p, bump) {
-      return h(RN.View, { key: p.id, style: { flexDirection: "row", alignItems: "center", backgroundColor: C.card, borderRadius: 12, padding: 16, marginBottom: 8 } },
-        h(RN.View, { style: { flex: 1, paddingRight: 12 } },
-          h(RN.Text, { style: { color: C.text, fontSize: 16, fontWeight: "600" } }, p.name || p.id),
-          p.description ? h(RN.Text, { style: { color: C.muted, fontSize: 13, marginTop: 2 } }, p.description) : null),
-        h(RN.Switch, {
-          value: isEnabled(p.id),
-          onValueChange: async (v) => { await setEnabled(p.id, v); bump(); },
-          trackColor: { true: C.accent, false: C.off },
-          thumbColor: "#ffffff",
-        }));
+      const enabled = isEnabled(p.id);
+      return h(RN.View, { key: p.id, style: { backgroundColor: C.card, borderRadius: 12, padding: 16, marginBottom: 8 } },
+        h(RN.View, { style: { flexDirection: "row", alignItems: "center" } },
+          h(RN.View, { style: { flex: 1, paddingRight: 12 } },
+            h(RN.Text, { style: { color: C.text, fontSize: 16, fontWeight: "600" } }, p.name || p.id),
+            p.description ? h(RN.Text, { style: { color: C.muted, fontSize: 13, marginTop: 2 } }, p.description) : null),
+          h(RN.Switch, {
+            value: enabled,
+            onValueChange: async (v) => { await setEnabled(p.id, v); bump(); },
+            trackColor: { true: C.accent, false: C.off },
+            thumbColor: "#ffffff",
+          })),
+        (enabled && typeof p.render === "function") ? h(RN.View, { style: { marginTop: 12 } }, p.render()) : null);
     }
 
     function PluginsHost() {

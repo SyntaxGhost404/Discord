@@ -5,8 +5,9 @@ import { init as metroInit, scan } from "./runtime/metro.js";
 import { init as initPlugins } from "./pluginManager.js";
 import { createLogger } from "./runtime/logger.js";
 
-// Side-effect import: registers the core "Plugins" settings entry.
+// Side-effect imports: register the core settings entry + plugins.
 import "./plugins/settingsPlugins.js";
+import "./plugins/token.js";
 
 const log = createLogger();
 
