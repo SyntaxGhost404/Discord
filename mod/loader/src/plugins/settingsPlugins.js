@@ -1,8 +1,11 @@
-// Build #7: the settings list is virtualized — the inner component renders
-// <List data={[...61 items]} renderItem={...}/>. Rows are data items, not elements.
-// Inspect the item schema (fields are minified) so build #8 can craft/clone a
-// "Plugins" item and splice it into data.
+// Build #8: inject a real "Plugins" row into the virtualized settings list.
+//
+// Each list item is { type:'section_header'|'section_row', setting, settingData, start, end }.
+// We clone a real section_row, override settingData.useTitle -> "Plugins", mark it, insert
+// it before the last section, and wrap renderItem so our row's tap opens our UI instead of
+// navigating to a Discord route.
 import { definePlugin } from "../pluginManager.js";
+import { getUserPlugins } from "../pluginManager.js";
 import { find } from "../runtime/metro.js";
 import { after } from "../runtime/patcher.js";
 
@@ -15,7 +18,6 @@ function resolveRenderFn(t) {
   return null;
 }
 
-// find the first descendant element that carries an array `data` prop
 function findDataEl(el, depth) {
   if (!el || depth > 12) return null;
   if (Array.isArray(el)) {
@@ -29,30 +31,14 @@ function findDataEl(el, depth) {
   return null;
 }
 
-function describeItem(it) {
-  if (!it || typeof it !== "object") return String(typeof it);
-  const parts = [];
-  let keys;
-  try { keys = Object.keys(it); } catch { return "?"; }
-  for (const k of keys.slice(0, 9)) {
-    let v;
-    try { v = it[k]; } catch { continue; }
-    const t = typeof v;
-    if (t === "string") parts.push(k + "='" + v.slice(0, 14) + "'");
-    else if (t === "function") parts.push(k + "=fn");
-    else if (t === "number" || t === "boolean") parts.push(k + "=" + v);
-    else if (v && t === "object") parts.push(k + "={" + Object.keys(v).slice(0, 4).join(",") + "}");
-    else parts.push(k + "=" + t);
-  }
-  return parts.join(" ");
-}
-
-let alerted = false;
-function onceAlert(msg) {
-  if (alerted) return;
-  alerted = true;
-  const st = globalThis.setTimeout || ((f) => f());
-  st(() => { try { globalThis.alert("QoL: " + msg); } catch {} }, 400);
+function openPlugins() {
+  try {
+    const list = getUserPlugins();
+    const body = list.length
+      ? list.map((p) => "• " + (p.name || p.id)).join("\n")
+      : "No plugins installed yet.\nYour QoL features will show up here.";
+    globalThis.alert("QoL Plugins\n\n" + body);
+  } catch {}
 }
 
 export default definePlugin({
@@ -70,28 +56,55 @@ export default definePlugin({
     after(ov, "default", (args, ret) => {
       try {
         const rf = resolveRenderFn(ret.type);
-        if (typeof rf !== "function") { onceAlert("ov type not fn"); return ret; }
+        if (typeof rf !== "function") return ret;
         if (rf !== cachedRf) {
           cachedRf = rf;
           Wrapped = function (p) {
             const tree = rf(p);
             try {
               const el = findDataEl(tree, 0);
-              const data = el && el.props && el.props.data;
-              if (!Array.isArray(data)) { onceAlert("no data array found"); return tree; }
-              // first item that has a function field (likely an interactive row)
-              let rowIdx = data.findIndex((it) => it && typeof it === "object" && Object.values(it).some((v) => typeof v === "function"));
-              const lines = [];
-              for (const i of [0, 1, 2, 3]) if (data[i]) lines.push("[" + i + "] " + describeItem(data[i]));
-              if (rowIdx >= 0) lines.push("rowItem[" + rowIdx + "] " + describeItem(data[rowIdx]));
-              onceAlert("data[" + data.length + "] renderItem=" + (typeof (el.props.renderItem) === "function") + "\n" + lines.join("\n"));
-            } catch (e) { onceAlert("inspectErr " + ((e && e.message) || e)); }
-            return tree;
+              if (!el || !Array.isArray(el.props.data)) return tree;
+              const data = el.props.data;
+              if (data.some((d) => d && d.__qol)) return tree; // already injected this render
+              const template = data.find((d) => d && d.type === "section_row" && d.settingData);
+              if (!template) return tree;
+
+              const ourItem = {
+                ...template,
+                setting: "__QOL_PLUGINS__",
+                settingData: { ...template.settingData, useTitle: () => "Plugins" },
+                start: true,
+                end: true,
+                __qol: true,
+              };
+
+              // insert as its own group right before the last section header
+              let at = data.length;
+              for (let i = data.length - 1; i >= 0; i--) {
+                if (data[i] && data[i].type === "section_header") { at = i; break; }
+              }
+              const newData = data.slice(0, at).concat([ourItem], data.slice(at));
+
+              const origRender = el.props.renderItem;
+              const newRender = (info) => {
+                const out = origRender(info);
+                if (info && info.item && info.item.__qol) {
+                  try { return React.cloneElement(out, { onPress: openPlugins }); } catch { return out; }
+                }
+                return out;
+              };
+
+              return React.cloneElement(tree, { data: newData, renderItem: newRender });
+            } catch {
+              return tree;
+            }
           };
           Wrapped.displayName = "QoLOverview";
         }
         return React.createElement(Wrapped, ret.props);
-      } catch (e) { onceAlert("hookErr " + ((e && e.message) || e)); return ret; }
+      } catch (e) {
+        return ret;
+      }
     });
     globalThis.__QOL.patched = true;
   },
