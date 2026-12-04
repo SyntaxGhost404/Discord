@@ -1,16 +1,12 @@
-// Build #10: the row's navigation is internal to Discord's row component and driven by
-// settingData, so overriding onPress in renderItem's output doesn't catch it. Inspect the
-// FULL settingData and the props the row component receives, to find the real tap target.
-// Still injects the gear "Plugins" row so nothing regresses while we inspect.
+// Build #11: a working "Plugins" settings entry.
+//
+// A settings row navigates via settingData.screen = { route, getComponent }. So instead
+// of fighting the row's internal onPress, we clone a real row (Advanced -> gear icon),
+// override settingData.useTitle -> "Plugins" and settingData.screen -> our own screen.
+// Tapping the row pushes our PluginsScreen.
 import { definePlugin, getUserPlugins } from "../pluginManager.js";
-import { find } from "../runtime/metro.js";
+import { find, findByProps } from "../runtime/metro.js";
 import { after } from "../runtime/patcher.js";
-
-function typeName(t) {
-  if (!t) return "null";
-  if (typeof t === "string") return t;
-  return t.displayName || t.name || (typeof t === "object" ? "Obj" : "Anon");
-}
 
 function resolveRenderFn(t) {
   if (typeof t === "function" && !(t.prototype && t.prototype.isReactComponent)) return t;
@@ -31,44 +27,34 @@ function findDataEl(el, depth) {
   return null;
 }
 
-function keyvals(o) {
-  if (!o || typeof o !== "object") return String(typeof o);
-  const parts = [];
-  let keys;
-  try { keys = Object.keys(o); } catch { return "?"; }
-  for (const k of keys) {
-    let v; try { v = o[k]; } catch { continue; }
-    const t = typeof v;
-    parts.push(k + "=" + (t === "string" ? "'" + v.slice(0, 14) + "'" : t === "function" ? "fn" : (t === "object" && v) ? "{" + Object.keys(v).slice(0, 6).join(",") + "}" : String(v)));
-  }
-  return parts.join(" ");
-}
-
-let alerted = false;
-function onceAlert(msg) {
-  if (alerted) return;
-  alerted = true;
-  const st = globalThis.setTimeout || ((f) => f());
-  st(() => { try { globalThis.alert("QoL: " + msg); } catch {} }, 400);
-}
-
-function openPlugins() {
-  try {
-    const list = getUserPlugins();
-    const body = list.length ? list.map((p) => "• " + (p.name || p.id)).join("\n") : "No plugins yet.";
-    globalThis.alert("QoL Plugins\n\n" + body);
-  } catch {}
-}
-
 export default definePlugin({
   id: "core.settings-plugins",
   name: "Plugins entry",
   core: true,
   start() {
     const React = find((m) => m && m.createElement && m.Component);
+    const RN = find((m) => m && m.View && m.Text && m.ScrollView) || findByProps("View", "Text", "ScrollView");
     const ov = find((m) => { try { return m && m.default && m.default.name === "SettingsOverviewScreen"; } catch { return false; } });
     globalThis.__QOL.ov = !!ov;
-    if (!ov || !React) return;
+    if (!ov || !React || !RN) return;
+
+    // our settings screen (stable reference)
+    function PluginsScreen() {
+      const plugins = getUserPlugins();
+      const kids = [
+        React.createElement(RN.Text, { key: "_t", style: { color: "#f2f3f5", fontSize: 20, fontWeight: "700", paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8 } }, "Plugins"),
+      ];
+      if (plugins.length) {
+        for (const p of plugins) {
+          kids.push(React.createElement(RN.View, { key: p.id, style: { paddingHorizontal: 16, paddingVertical: 12 } },
+            React.createElement(RN.Text, { style: { color: "#f2f3f5", fontSize: 16 } }, p.name || p.id),
+            p.description ? React.createElement(RN.Text, { style: { color: "#949ba4", fontSize: 13, marginTop: 2 } }, p.description) : null));
+        }
+      } else {
+        kids.push(React.createElement(RN.Text, { key: "_e", style: { color: "#949ba4", fontSize: 15, paddingHorizontal: 16 } }, "No plugins installed yet.\nYour QoL features will show up here."));
+      }
+      return React.createElement(RN.ScrollView, { style: { flex: 1 } }, kids);
+    }
 
     let Wrapped = null, cachedRf = null;
     after(ov, "default", (args, ret) => {
@@ -83,35 +69,29 @@ export default definePlugin({
               const el = findDataEl(tree, 0);
               if (!el || !Array.isArray(el.props.data)) return tree;
               const data = el.props.data;
+              if (data.some((d) => d && d.__qol)) return tree;
               const rows = data.filter((d) => d && d.type === "section_row" && d.settingData);
               if (!rows.length) return tree;
               const template = rows.find((d) => /ADVANCED/i.test(d.setting || "")) || rows[rows.length - 1];
+              const origScreen = template.settingData.screen || {};
 
-              // ---- inspect: full item + settingData + the row element props ----
-              const origRender = el.props.renderItem;
-              let rowInfo = "n/a";
-              try {
-                const rowEl = origRender({ item: template, index: 1 });
-                rowInfo = typeName(rowEl && rowEl.type) + " props=" + Object.keys((rowEl && rowEl.props) || {}).join(",");
-              } catch (e) { rowInfo = "renderErr " + ((e && e.message) || e); }
-              onceAlert("item: " + keyvals(template) + "\nsd: " + keyvals(template.settingData) + "\nrowEl: " + rowInfo);
+              const ourItem = {
+                ...template,
+                setting: "__QOL_PLUGINS__",
+                settingData: {
+                  ...template.settingData,
+                  useTitle: () => "Plugins",
+                  screen: { ...origScreen, route: "QoLPlugins", getComponent: () => PluginsScreen },
+                },
+                start: true,
+                end: true,
+                __qol: true,
+              };
 
-              // ---- still inject the gear Plugins row ----
-              if (!data.some((d) => d && d.__qol)) {
-                const ourItem = { ...template, setting: "__QOL_PLUGINS__", settingData: { ...template.settingData, useTitle: () => "Plugins" }, start: true, end: true, __qol: true };
-                let at = data.length;
-                for (let i = data.length - 1; i >= 0; i--) if (data[i] && data[i].type === "section_header") { at = i; break; }
-                const newData = data.slice(0, at).concat([ourItem], data.slice(at));
-                const newRender = (info) => {
-                  if (info && info.item && info.item.__qol) {
-                    const out = origRender(info);
-                    try { return React.cloneElement(out, { onPress: openPlugins }); } catch { return out; }
-                  }
-                  return origRender(info);
-                };
-                return React.cloneElement(tree, { data: newData, renderItem: newRender });
-              }
-              return tree;
+              let at = data.length;
+              for (let i = data.length - 1; i >= 0; i--) if (data[i] && data[i].type === "section_header") { at = i; break; }
+              const newData = data.slice(0, at).concat([ourItem], data.slice(at));
+              return React.cloneElement(tree, { data: newData });
             } catch { return tree; }
           };
           Wrapped.displayName = "QoLOverview";
