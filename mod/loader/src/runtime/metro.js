@@ -17,7 +17,9 @@ let scanned = false;
 
 export function init(g = globalThis) {
   const prefix = g.__METRO_GLOBAL_PREFIX__ || "";
-  requireFn = g[prefix + "__r"] || g.__r || g.metroRequire || g.require;
+  // only accept a real metro require (not a generic global `require`), so a failure
+  // here is an honest "not found" signal rather than a false positive.
+  requireFn = g[prefix + "__r"] || g.__r || g.metroRequire;
   return typeof requireFn === "function";
 }
 

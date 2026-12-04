@@ -33,7 +33,7 @@ def patch_inject(create_asset_loader_smali_path, asset_url="assets://plugins.hbc
     added = (
         INJECT_ANCHOR
         + f'\n\n    const-string v1, "{asset_url}"'
-        + "\n\n    const/4 v2, 0x0\n\n    "
+        + "\n\n    const/4 v2, 0x1\n\n    "  # loadSynchronously=true: evaluate now
         + INJECT_ANCHOR
     )
     open(create_asset_loader_smali_path, "w").write(t.replace(INJECT_ANCHOR, added, 1))
