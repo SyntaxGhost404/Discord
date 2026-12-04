@@ -52,6 +52,10 @@ export function scan(maxGap = 1000, hardCap = 300000) {
   return mods.length;
 }
 
+export function getModules() {
+  return mods;
+}
+
 export function find(filter) {
   for (const m of mods) {
     try {
