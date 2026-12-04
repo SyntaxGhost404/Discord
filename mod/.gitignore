@@ -5,8 +5,8 @@
 *.hbc
 *.dex
 loader/dist/
-patcher/build/
-patcher/out/
+patcher/build*/
+patcher/out*/
 patcher/.cache/
 patcher/.keystore/
 
@@ -21,3 +21,7 @@ key.properties
 *.apks
 *.apkm
 !/ *.apks
+
+# python cache
+__pycache__/
+*.pyc

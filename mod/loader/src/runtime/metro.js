@@ -1,59 +1,60 @@
-// Metro module registry: capture every module factory, then find modules by their
-// exports and run work after Discord's main bundle has set the app up.
+// Metro module registry access.
 //
-// VERIFY ON-DEVICE: the global names below. In a release RN/Hermes build the define
-// / require globals are normally `global.__d` / `global.__r`, optionally with
-// `global.__METRO_GLOBAL_PREFIX__`. Confirm on a real bundle before trusting filters.
+// Our bundle is injected to run right AFTER Discord's main bundle (see the patcher:
+// createAssetLoader$1.loadScript loads index.android.bundle, then plugins.hbc). So by
+// the time we run, every module is already defined. We get metroRequire (`__r`) and
+// walk the contiguous module-id space, requiring each once and indexing its exports.
+//
+// VERIFY ON-DEVICE: the require global name. Release RN/Hermes normally exposes
+// `global.__r` (optionally with `global.__METRO_GLOBAL_PREFIX__`).
 import { createLogger } from "./logger.js";
-import { instead } from "./patcher.js";
 
 const log = createLogger("metro");
 
-let registry = null; // id -> { factory, deps }
-let requireFn = null; // metroRequire
-const cache = new Map(); // id -> exports (undefined if require failed)
+let requireFn = null;
+const mods = []; // { id, exp }
+let scanned = false;
 
-// Must run BEFORE Discord's main bundle so every __d call is captured.
-export function installCapture(g = globalThis) {
+export function init(g = globalThis) {
   const prefix = g.__METRO_GLOBAL_PREFIX__ || "";
-  const dKey = prefix + "__d";
-  const rKey = prefix + "__r";
-  const orig_d = g[dKey];
-  requireFn = g[rKey];
-  if (typeof orig_d !== "function" || typeof requireFn !== "function") {
-    log.error(`Metro globals missing (${dKey}/${rKey}); loader must run before main bundle`);
-    return false;
-  }
-  registry = new Map();
-  g[dKey] = function (factory, moduleId, deps) {
-    registry.set(moduleId, { factory, deps });
-    return orig_d.apply(this, arguments);
-  };
-  log.log("registry capture installed");
-  return true;
+  requireFn = g[prefix + "__r"] || g.__r || g.metroRequire || g.require;
+  return typeof requireFn === "function";
 }
 
-export function requireModule(id) {
-  if (cache.has(id)) return cache.get(id);
-  let exp;
+// Require one module id. Distinguish "unknown id" (end of registry) from a module
+// whose factory happened to throw (still a valid id).
+function req(id) {
   try {
-    exp = requireFn(id);
-  } catch {
-    exp = undefined;
+    return { known: true, exp: requireFn(id) };
+  } catch (e) {
+    const m = (e && e.message) || "";
+    if (/unknown module|Requiring unknown/i.test(m)) return { known: false };
+    return { known: true, exp: undefined }; // factory threw; id is valid
   }
-  cache.set(id, exp);
-  return exp;
 }
 
-// Lazily require modules and return the first whose exports (or .default) pass filter.
+export function scan(maxGap = 1000, hardCap = 300000) {
+  if (scanned) return mods.length;
+  let gap = 0;
+  for (let id = 0; id < hardCap && gap < maxGap; id++) {
+    const r = req(id);
+    if (!r.known) {
+      gap++;
+      continue;
+    }
+    gap = 0;
+    if (r.exp) mods.push({ id, exp: r.exp });
+  }
+  scanned = true;
+  log.log("indexed modules:", mods.length);
+  return mods.length;
+}
+
 export function find(filter) {
-  if (!registry) return undefined;
-  for (const id of registry.keys()) {
-    const exp = requireModule(id);
-    if (!exp) continue;
+  for (const m of mods) {
     try {
-      if (filter(exp)) return exp;
-      if (exp.default && filter(exp.default)) return exp.default;
+      if (filter(m.exp)) return m.exp;
+      if (m.exp.default && filter(m.exp.default)) return m.exp.default;
     } catch {}
   }
   return undefined;
@@ -61,13 +62,10 @@ export function find(filter) {
 
 export function findAll(filter) {
   const out = [];
-  if (!registry) return out;
-  for (const id of registry.keys()) {
-    const exp = requireModule(id);
-    if (!exp) continue;
+  for (const m of mods) {
     try {
-      if (filter(exp)) out.push(exp);
-      else if (exp.default && filter(exp.default)) out.push(exp.default);
+      if (filter(m.exp)) out.push(m.exp);
+      else if (m.exp.default && filter(m.exp.default)) out.push(m.exp.default);
     } catch {}
   }
   return out;
@@ -90,35 +88,3 @@ export const findByStoreName = (name) =>
       return false;
     }
   });
-
-// Run cb once, after the main bundle has set up the app.
-// Strategy: hook AppRegistry.runApplication; fall back to a timer.
-export function afterMainBundle(cb) {
-  let done = false;
-  const run = () => {
-    if (done) return;
-    done = true;
-    try {
-      cb();
-    } catch (e) {
-      log.error("afterMainBundle callback failed", e);
-    }
-  };
-  const setTimeout = globalThis.setTimeout || ((f) => f());
-  let tries = 0;
-  const attempt = () => {
-    if (done) return;
-    const AppRegistry = findByProps("registerComponent", "runApplication");
-    if (AppRegistry) {
-      instead(AppRegistry, "runApplication", (args, orig) => {
-        const r = orig.apply(AppRegistry, args);
-        run();
-        return r;
-      });
-      return;
-    }
-    if (++tries <= 80) setTimeout(attempt, 100);
-  };
-  setTimeout(attempt, 0);
-  setTimeout(run, 10000); // absolute fallback
-}

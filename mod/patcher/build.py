@@ -97,10 +97,10 @@ def min_so_alignment(apk_path):
     return best if best != (1 << 30) else None
 
 
-def sign(signer_jar, splits_dir, out_dir, keystore, alias, password):
-    if os.path.isdir(out_dir):
-        shutil.rmtree(out_dir)
-    os.makedirs(out_dir)
+def sign(signer_jar, splits_dir, out_dir, keystore, alias, password, skip_align=True):
+    # skip_align=True preserves existing (16 KB) alignment for unchanged splits;
+    # pass False for a rebuilt APK (e.g. patched base) so it gets zipaligned.
+    os.makedirs(out_dir, exist_ok=True)
     cmd = [
         "java", "-jar", signer_jar,
         "-a", splits_dir,
@@ -109,10 +109,11 @@ def sign(signer_jar, splits_dir, out_dir, keystore, alias, password):
         "--ksAlias", alias,
         "--ksPass", password,
         "--ksKeyPass", password,
-        "--skipZipAlign",           # preserve Play's 16 KB native-lib alignment
-        "-o", out_dir,
-        # NB: do NOT pass -y, it means --onlyVerify
     ]
+    if skip_align:
+        cmd.append("--skipZipAlign")
+    cmd += ["-o", out_dir]
+    # NB: do NOT pass -y, it means --onlyVerify
     print("[+] signing", len(os.listdir(splits_dir)), "splits ...")
     subprocess.run(cmd, check=True)
 
@@ -141,6 +142,8 @@ def main():
               "run build #1 (resign only) first.")
         return 2
 
+    if os.path.isdir(a.out):
+        shutil.rmtree(a.out)
     sign(signer, splits_dir, a.out, keystore, a.ks_alias, a.ks_pass)
 
     signed = sorted(os.path.join(a.out, f) for f in os.listdir(a.out) if f.endswith(".apk"))
